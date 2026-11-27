@@ -2,6 +2,7 @@ import { Fragment, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '@/lib/supabase'
 import { isFixedWeightSku, skuUnit } from '@/lib/sku'
+import { approvalTarget } from '@/lib/count'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -797,42 +798,10 @@ function ApprovalView({ count, onDone }: { count: PhysicalCount; onDone: () => v
     refetchInterval: 30_000,
   })
 
-  // A count is a snapshot of the day it was taken. Anything dispatched after
-  // that has already left the shelf, so approving must SUBTRACT it rather than
-  // silently putting it back — which is what a plain "set to counted" does.
-  const { data: shippedSince = {} } = useQuery<Record<string, { kg: number; refs: string[] }>>({
-    queryKey: ['shipped-since-count', count.id, count.count_date],
-    queryFn: async () => {
-      const { data: disp, error: dErr } = await supabase
-        .from('dispatches')
-        .select('id, dr_number, dispatched_date, orders(os_number, clients(company_name))')
-        .gt('dispatched_date', count.count_date)
-      if (dErr) throw dErr
-      const ids = (disp ?? []).map(d => d.id as string)
-      if (ids.length === 0) return {}
-      const meta = new Map((disp ?? []).map(d => {
-        const o = d.orders as unknown as { os_number: string; clients: { company_name: string } | null } | null
-        return [d.id as string, `DR ${d.dr_number} · ${o?.os_number ?? '—'} · ${o?.clients?.company_name ?? ''}`]
-      }))
-      const { data: lines, error: lErr } = await supabase
-        .from('dispatch_items')
-        .select('weight_dispatched_kg, dispatch_id, order_items(batch_id)')
-        .in('dispatch_id', ids)
-      if (lErr) throw lErr
-      const map: Record<string, { kg: number; refs: string[] }> = {}
-      for (const l of lines ?? []) {
-        const batchId = (l.order_items as unknown as { batch_id: string | null } | null)?.batch_id
-        if (!batchId) continue
-        const e = map[batchId] ?? { kg: 0, refs: [] }
-        const kg = parseFloat(l.weight_dispatched_kg ?? '0')
-        e.kg += kg
-        const ref = meta.get(l.dispatch_id as string)
-        if (ref) e.refs.push(`${ref} — ${kg} kg`)
-        map[batchId] = e
-      }
-      return map
-    },
-  })
+  // A count is a snapshot: system_kg is what the app held when the count was
+  // saved. Whatever moved after that (dispatch, repack, transfer) is already in
+  // the batch's current weight, so approval applies only the variance — see
+  // approvalTarget() in lib/count.ts.
 
   const pendingItems  = items.filter(i => !i.approved_at)
   const approvedItems = items.filter(i =>  i.approved_at)
@@ -875,11 +844,10 @@ function ApprovalView({ count, onDone }: { count: PhysicalCount; onDone: () => v
         }).eq('id', item.id)
       }
 
-      // Stack, don't overwrite: counted on the day, less whatever shipped since.
-      const shipped = shippedSince[item.batch_id]?.kg ?? 0
-      const targetKg = Math.max(0, finalCountedKg - shipped)
+      // Apply the variance the count found to stock as it stands NOW — never
+      // reset to the counted figure, which would undo every movement since.
       const currentKg = parseFloat(item.batches?.weight_kg ?? item.system_kg)
-      const delta = targetKg - currentKg
+      const { targetKg, delta } = approvalTarget(finalCountedKg, parseFloat(item.system_kg), currentKg)
 
       if (Math.abs(delta) >= 0.01) {
         await supabase.from('inventory_transactions').insert([{
@@ -1008,9 +976,11 @@ function ApprovalView({ count, onDone }: { count: PhysicalCount; onDone: () => v
               const edit = getItemEdit(item, edits)
               const countedKg = getItemCountedKg(item, edits)
               const currentKg = parseFloat(item.batches?.weight_kg ?? item.system_kg)
-              const liveGap = isPending
-                ? countedKg - currentKg
-                : parseFloat(item.counted_kg) - parseFloat(item.system_kg)
+              // The variance is always counted vs. what the system held AT COUNT
+              // TIME. Comparing to today's stock would blame the count for every
+              // dispatch and repack made since it was taken.
+              const liveGap = (isPending ? countedKg : parseFloat(item.counted_kg)) - parseFloat(item.system_kg)
+              const movedSince = approvalTarget(0, parseFloat(item.system_kg), currentKg).movedSinceKg
               const isSelected = selected.has(item.id)
               const isDirty = !!edits[item.id]
 
@@ -1083,17 +1053,11 @@ function ApprovalView({ count, onDone }: { count: PhysicalCount; onDone: () => v
                   )}
 
                   <td className="px-3 py-2 text-right tabular-nums text-xs text-gray-400">{parseFloat(item.system_kg).toFixed(2)}</td>
-                  {/* What left the shelf after the count was taken — subtracted on approval */}
+                  {/* Net movement since the count (dispatch, repack, transfer) — kept on approval */}
                   <td className="px-3 py-2 text-right tabular-nums text-xs">
-                    {(() => {
-                      const sent = shippedSince[item.batch_id]
-                      if (!sent || sent.kg <= 0) return <span className="text-gray-200">—</span>
-                      return (
-                        <span className="text-amber-700 cursor-help" title={sent.refs.join('\n')}>
-                          −{sent.kg.toFixed(2)}
-                        </span>
-                      )
-                    })()}
+                    {Math.abs(movedSince) < 0.005
+                      ? <span className="text-gray-200">—</span>
+                      : <span className="text-amber-700">{movedSince > 0 ? '+' : '−'}{Math.abs(movedSince).toFixed(2)}</span>}
                   </td>
                   <td className="px-3 py-2 text-right tabular-nums text-xs font-medium text-gray-700">{currentKg.toFixed(2)}</td>
                   <td className="px-3 py-2 text-right"><GapBadge gap={liveGap} /></td>
@@ -1133,7 +1097,7 @@ function ApprovalView({ count, onDone }: { count: PhysicalCount; onDone: () => v
                 <th className="text-right px-3 py-2.5 text-xs font-semibold text-gray-400 uppercase tracking-wide">+ 1kg bags</th>
                 <th className="text-right px-3 py-2.5 text-xs font-semibold text-gray-400 uppercase tracking-wide">= kg</th>
                 <th className="text-right px-3 py-2.5 text-xs font-semibold text-gray-400 uppercase tracking-wide">At count</th>
-                <th className="text-right px-3 py-2.5 text-xs font-semibold text-gray-400 uppercase tracking-wide">Shipped since</th>
+                <th className="text-right px-3 py-2.5 text-xs font-semibold text-gray-400 uppercase tracking-wide" title="Stock that moved after the count was taken. Approval keeps it — only the count's variance is applied.">Moved since</th>
                 <th className="text-right px-3 py-2.5 text-xs font-semibold text-gray-400 uppercase tracking-wide">Current</th>
                 <th className="text-right px-3 py-2.5 text-xs font-semibold text-gray-400 uppercase tracking-wide">Gap</th>
                 <th className="px-3 py-2.5" />
