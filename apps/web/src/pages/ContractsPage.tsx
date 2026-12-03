@@ -227,10 +227,11 @@ function ContractForm({
                 <th className="text-left px-3 py-2 font-medium text-gray-500 min-w-[200px]">Product</th>
                 {showPrice && <th className="text-right px-3 py-2 font-medium text-gray-500 min-w-[90px]">₱/kg</th>}
                 {months.map(m => (
-                  <th key={m} className="text-right px-3 py-2 font-medium text-gray-500 min-w-[80px]">{monthLabel(m)}</th>
+                  <th key={m} className="text-right px-3 py-2 font-medium text-gray-500 min-w-[104px]">{monthLabel(m)}</th>
                 ))}
-                <th className="text-right px-3 py-2 font-medium text-gray-500 min-w-[90px]">Total kg</th>
-                <th className="px-2 py-2 w-8" />
+                {/* Pinned right: with a 12-month schedule the total was scrolled out of view */}
+                <th className="text-right px-3 py-2 font-medium text-gray-500 min-w-[96px] sticky right-8 bg-gray-50 shadow-[-6px_0_6px_-6px_rgba(0,0,0,0.15)]">Total kg</th>
+                <th className="px-2 py-2 w-8 min-w-[32px] sticky right-0 bg-gray-50" />
               </tr>
             </thead>
             <tbody>
@@ -264,14 +265,17 @@ function ContractForm({
                           value={item.schedule[m] || ''}
                           onChange={e => updateSchedule(item.tempId, m, e.target.value)}
                           placeholder="—"
-                          className="h-8 text-xs text-right"
+                          // Wide enough for 6 digits, and no spinner arrows: in an 80px
+                          // box the arrows ate the room and 4-digit values scrolled their
+                          // leading digit out of sight ("1000" read as "000").
+                          className="h-8 min-w-[88px] text-xs text-right tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                         />
                       </td>
                     ))}
-                    <td className="px-3 py-1.5 text-right font-medium text-gray-900">
+                    <td className="px-3 py-1.5 text-right font-medium text-gray-900 tabular-nums sticky right-8 bg-white shadow-[-6px_0_6px_-6px_rgba(0,0,0,0.15)]">
                       {total > 0 ? total.toLocaleString() : '—'}
                     </td>
-                    <td className="px-2 py-1.5">
+                    <td className="px-2 py-1.5 sticky right-0 bg-white">
                       <button type="button" onClick={() => removeItem(item.tempId)}
                         className="text-gray-300 hover:text-red-400 text-sm leading-none">✕</button>
                     </td>
@@ -288,10 +292,10 @@ function ContractForm({
                     const t = monthTotal(form.items, m)
                     return <td key={m} className="px-3 py-2 text-right text-xs font-medium text-gray-600">{t > 0 ? t.toLocaleString() : '—'}</td>
                   })}
-                  <td className="px-3 py-2 text-right text-xs font-semibold text-gray-800">
+                  <td className="px-3 py-2 text-right text-xs font-semibold text-gray-800 tabular-nums sticky right-8 bg-gray-50 shadow-[-6px_0_6px_-6px_rgba(0,0,0,0.15)]">
                     {grandTotal(form.items, months).toLocaleString()}
                   </td>
-                  <td />
+                  <td className="sticky right-0 bg-gray-50" />
                 </tr>
               </tfoot>
             )}
