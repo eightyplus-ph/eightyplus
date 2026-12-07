@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '@/lib/supabase'
 import { useProfile } from '@/lib/profile'
+import { outstandingKg, type CommittingLine } from '@/lib/stock'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -100,18 +101,21 @@ export default function RepackPage() {
 
     setLoading(true)
 
-    // Guardrail: never repack stock that is reserved for orders.
+    // Guardrail: never repack stock that is reserved for orders. Same rule as
+    // lib/stock.ts: only open (reserved/confirmed) orders that are NOT archived
+    // commit stock, and only what they have not yet shipped. Counting archived
+    // orders let a cancelled 380 kg order (2456) lock a 420 kg batch.
     const { data: reservedItems, error: rErr } = await supabase
       .from('order_items')
-      .select('weight_ordered_kg, orders(status)')
+      .select('lot_id, weight_ordered_kg, orders(status, archived_at), dispatch_items(weight_dispatched_kg)')
       .eq('batch_id', source.id)
     if (rErr) { setError(rErr.message); setLoading(false); return }
     const reserved = (reservedItems ?? [])
       .filter(i => {
-        const s = (i.orders as unknown as { status: string } | null)?.status
-        return s === 'reserved' || s === 'confirmed'
+        const o = i.orders as unknown as { status: string; archived_at: string | null } | null
+        return !!o && !o.archived_at && (o.status === 'reserved' || o.status === 'confirmed')
       })
-      .reduce((sum, i) => sum + parseFloat(i.weight_ordered_kg as unknown as string), 0)
+      .reduce((sum, i) => sum + outstandingKg(i as unknown as CommittingLine), 0)
     if (consumed > sourceWeight - reserved + 0.001) {
       setError(`This batch has ${reserved.toFixed(2)} kg reserved for orders — you can repack at most ${Math.max(0, sourceWeight - reserved).toFixed(2)} kg without stranding them.`)
       setLoading(false); return
